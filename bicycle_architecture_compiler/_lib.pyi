@@ -21,7 +21,12 @@ def estimate(circuit: typing.Any, code: typing.Literal["gross", "two_gross"], ph
             (which defaults to the local directory) if it does not exist.
     
     Returns:
-        A dictionary containing the accumulated error rates and instruction counts.
+        A dictionary containing the accumulated error rates and instruction counts, with keys
+        ``total_error``, ``end_time`` (critical path in syndrome cycles), ``measurement_depth``,
+        ``num_pbc_ops``, ``num_modules``, ``num_qubits`` (padded to 11 per module), ``counts``
+        (instruction counts) and ``work_cycles`` (summed instruction durations per instruction
+        type, in syndrome cycles). The same post-compilation optimizations as in the
+        ``bicycle_compiler`` CLI are applied.
     
     Raises:
         TypeError: If the input is not a ``QuantumCircuit``.
@@ -63,7 +68,12 @@ def estimate_from_config(circuit: typing.Any, code: typing.Literal["gross", "two
             (which defaults to the local directory) if it does not exist.
     
     Returns:
-        A dictionary containing the accumulated error rates and instruction counts.
+        A dictionary containing the accumulated error rates and instruction counts, with keys
+        ``total_error``, ``end_time`` (critical path in syndrome cycles), ``measurement_depth``,
+        ``num_pbc_ops``, ``num_modules``, ``num_qubits`` (padded to 11 per module), ``counts``
+        (instruction counts) and ``work_cycles`` (summed instruction durations per instruction
+        type, in syndrome cycles). The same post-compilation optimizations as in the
+        ``bicycle_compiler`` CLI are applied.
     
     Raises:
         TypeError: If the input is not a ``QuantumCircuit``.

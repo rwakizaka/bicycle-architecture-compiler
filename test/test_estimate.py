@@ -48,6 +48,29 @@ class TestEstimateFunction(unittest.TestCase):
         self.assertEqual(counts["t_injs"], 0)
         self.assertEqual(counts["joint_measurements"], 0)
 
+    def test_estimate_metrics(self):
+        circuit = QuantumCircuit(13)
+        circuit.h(0)
+        circuit.t(0)
+        circuit.cx(0, 12)
+        circuit.t(12)
+        pbc = self.pm.run(circuit)
+
+        data = estimate(pbc, "gross", "1e-3", "1e-10")
+        self.assertEqual(data["num_modules"], 2)
+        self.assertEqual(data["num_qubits"], 22)
+        self.assertEqual(data["num_pbc_ops"], len(pbc.data))
+        self.assertGreater(data["measurement_depth"], 0)
+
+        # Work is the summed duration per instruction type (gross 1e-3: 471 cycles per T
+        # injection, 120 per measurement); the critical path cannot exceed the total work.
+        work = data["work_cycles"]
+        counts = data["counts"]
+        self.assertEqual(work["t_injs"], 471 * counts["t_injs"])
+        self.assertEqual(work["measurements"], 120 * counts["measurements"])
+        self.assertEqual(work["joint_measurements"], 120 * counts["joint_measurements"])
+        self.assertLessEqual(data["end_time"], sum(work.values()))
+
     def test_model_config(self):
         bell = QuantumCircuit(2)
         bell.h(0)

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use bicycle_compiler::{PathArchitecture, language::AnglePrecision};
+use bicycle_common::BicycleISA;
+use bicycle_compiler::{PathArchitecture, language::AnglePrecision, optimize};
 use bicycle_numerics::model::Model;
 use pyo3::{
     exceptions::{PyTypeError, PyValueError},
@@ -54,7 +55,12 @@ fn qc_type(py: Python<'_>) -> &Py<PyType> {
 ///         (which defaults to the local directory) if it does not exist.
 ///
 /// Returns:
-///     A dictionary containing the accumulated error rates and instruction counts.
+///     A dictionary containing the accumulated error rates and instruction counts, with keys
+///     ``total_error``, ``end_time`` (critical path in syndrome cycles), ``measurement_depth``,
+///     ``num_pbc_ops``, ``num_modules``, ``num_qubits`` (padded to 11 per module), ``counts``
+///     (instruction counts) and ``work_cycles`` (summed instruction durations per instruction
+///     type, in syndrome cycles). The same post-compilation optimizations as in the
+///     ``bicycle_compiler`` CLI are applied.
 ///
 /// Raises:
 ///     TypeError: If the input is not a ``QuantumCircuit``.
@@ -116,7 +122,12 @@ fn estimate<'py>(
 ///         (which defaults to the local directory) if it does not exist.
 ///
 /// Returns:
-///     A dictionary containing the accumulated error rates and instruction counts.
+///     A dictionary containing the accumulated error rates and instruction counts, with keys
+///     ``total_error``, ``end_time`` (critical path in syndrome cycles), ``measurement_depth``,
+///     ``num_pbc_ops``, ``num_modules``, ``num_qubits`` (padded to 11 per module), ``counts``
+///     (instruction counts) and ``work_cycles`` (summed instruction durations per instruction
+///     type, in syndrome cycles). The same post-compilation optimizations as in the
+///     ``bicycle_compiler`` CLI are applied.
 ///
 /// Raises:
 ///     TypeError: If the input is not a ``QuantumCircuit``.
@@ -179,6 +190,15 @@ fn estimate_from_config<'py>(
     run_estimate(circuit, code, model, epsilon, measurement_table)
 }
 
+/// Summed instruction durations in syndrome cycles, per bicycle ISA instruction type.
+#[derive(Debug, Default)]
+struct Work {
+    t_injs: u64,
+    automorphisms: u64,
+    measurements: u64,
+    joint_measurements: u64,
+}
+
 fn parse_code(code: &Bound<'_, PyString>) -> PyResult<CodeType> {
     match code.to_str()? {
         "gross" => Ok(CodeType::Gross),
@@ -211,9 +231,30 @@ fn run_estimate<'py>(
     let measurement_table = measurement_table.as_ref().map(|s| s.to_str()).transpose()?;
     let table = get_measurement_table(code, measurement_table);
 
-    let bicycle = iter_pbc_circuit(circuit_ptr)
+    let compiled = iter_pbc_circuit(circuit_ptr)
         .map_err(|e| PyTypeError::new_err(e.to_owned()))?
-        .map(|op| op.compile(&arch, &table, accuracy));
+        .map(|op| op.compile(&arch, &table, accuracy))
+        .map(optimize::remove_trivial_automorphisms);
+    // Apply the same post-compilation optimizations as the `bicycle_compiler` CLI, so that the
+    // Python and the CLI pipelines report identical numbers.
+    let optimized = optimize::remove_duplicate_measurements_chunked(compiled);
+
+    // Accumulate the summed instruction durations per instruction type ("work"), as opposed to
+    // the critical path given by ``end_time``.
+    let mut work = Work::default();
+    let bicycle = optimized.inspect(|ops| {
+        for op in ops {
+            let (_, instr) = &op[0];
+            let cycles = model.timing(instr);
+            match instr {
+                BicycleISA::TGate(_) => work.t_injs += cycles,
+                BicycleISA::Automorphism(_) => work.automorphisms += cycles,
+                BicycleISA::Measure(_) => work.measurements += cycles,
+                BicycleISA::JointMeasure(_) => work.joint_measurements += cycles,
+                _ => {}
+            }
+        }
+    });
 
     // Accumulate all operation counts
     let mut idles = 0;
@@ -223,6 +264,8 @@ fn run_estimate<'py>(
     let mut joint_measurements = 0;
     let mut total_error = 0.0;
     let mut end_time = 0;
+    let mut measurement_depth = 0;
+    let mut num_pbc_ops = 0;
 
     for data in bicycle_numerics::run_numerics(bicycle, arch, model) {
         idles += data.idles;
@@ -235,11 +278,24 @@ fn run_estimate<'py>(
         // and end time with the most up to data value
         total_error = data.total_error;
         end_time = data.end_time;
+        measurement_depth = data.measurement_depth;
+        num_pbc_ops = data.i;
     }
 
     let results = PyDict::new(py);
     results.set_item("total_error", total_error)?;
     results.set_item("end_time", end_time)?;
+    results.set_item("measurement_depth", measurement_depth)?;
+    results.set_item("num_pbc_ops", num_pbc_ops)?;
+    results.set_item("num_modules", arch.data_blocks())?;
+    results.set_item("num_qubits", arch.qubits())?;
+
+    let work_dict = PyDict::new(py);
+    work_dict.set_item("t_injs", work.t_injs)?;
+    work_dict.set_item("automorphisms", work.automorphisms)?;
+    work_dict.set_item("measurements", work.measurements)?;
+    work_dict.set_item("joint_measurements", work.joint_measurements)?;
+    results.set_item("work_cycles", work_dict)?;
 
     let counts = PyDict::new(py);
     counts.set_item("t_injs", t_injs)?;
